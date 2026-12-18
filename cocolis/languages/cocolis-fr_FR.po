@@ -2,7 +2,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: Cocolis\n"
 "POT-Creation-Date: 2025-06-27 09:07+0200\n"
-"PO-Revision-Date: 2026-10-15 10:00+0200\n"
+"PO-Revision-Date: 2026-12-17 18:00+0100\n"
 "Last-Translator: \n"
 "Language-Team: Cocolis\n"
 "Language: fr_FR\n"
@@ -123,22 +123,6 @@ msgstr "Bac à sable"
 msgid "Production"
 msgstr "Production"
 
-#: wc-cocolis-shipping.php:153
-msgid "App id"
-msgstr "ID de l'application"
-
-#: wc-cocolis-shipping.php:155
-msgid "Enter the app-id provided to you by Cocolis"
-msgstr "Entrez l’app-id qui vous a été fourni par Cocolis"
-
-#: wc-cocolis-shipping.php:161
-msgid "Password"
-msgstr "Mot de passe"
-
-#: wc-cocolis-shipping.php:163
-msgid "Enter the password provided to you by Cocolis"
-msgstr "Entrez le mot de passe qui vous a été fourni par Cocolis"
-
 #: wc-cocolis-shipping.php:169
 msgid "Default width in cm"
 msgstr "Largeur par défaut en cm"
@@ -192,10 +176,9 @@ msgid "API Key"
 msgstr "Clé API"
 
 #: wc-cocolis-shipping.php:205
-msgid "Enter the API key provided to you by Cocolis. When filled in, it takes precedence over the app-id / password authentication."
+msgid "Enter your Cocolis API key. You will find it in your Cocolis account, under \"Integration > Api keys\"."
 msgstr ""
-"Entrez la clé API qui vous a été fournie par Cocolis. Lorsqu’elle est renseignée, elle prend le pas sur "
-"l’authentification app-id / mot de passe."
+"Entrez votre clé API Cocolis. Vous la trouverez dans votre compte Cocolis, rubrique « Intégration > Clés API »."
 
 #: wc-cocolis-shipping.php:315
 msgid ""
@@ -278,3 +261,59 @@ msgstr "L'acheteur a accepté le créneau de livraison du transporteur"
 
 msgid "The seller accepted the carrier's pickup slot"
 msgstr "Le vendeur a accepté le créneau horaire proposé par le transporteur pour l'enlèvement"
+
+#: wc-cocolis-shipping.php class/wc-cocolis-api-client.php
+msgid "No Cocolis API key is configured."
+msgstr "Aucune clé API Cocolis n’est configurée."
+
+#: class/wc-cocolis-api-key-migration.php
+msgid "No Cocolis API key could be created from the former app-id / password. Please enter an API key in the Cocolis settings."
+msgstr ""
+"Aucune clé API Cocolis n’a pu être créée à partir de l’ancien couple app-id / mot de passe. Veuillez saisir une clé "
+"API dans les réglages Cocolis."
+
+#. translators: %s: error message returned by the Cocolis API.
+#: wc-cocolis-shipping.php
+msgid "The Cocolis API could not process the request, so your settings were not saved. Please try again later. Details: %s"
+msgstr ""
+"L’API Cocolis n’a pas pu traiter la demande, vos réglages n’ont donc pas été enregistrés. Veuillez réessayer plus "
+"tard. Détails : %s"
+
+#: wc-cocolis-shipping.php
+msgid "Error while contacting the Cocolis API"
+msgstr "Erreur lors de l’appel à l’API Cocolis"
+
+#. translators: %s: URL of the Cocolis settings page.
+#: wc-cocolis-shipping.php
+msgid ""
+"Cocolis now requires an API key. The plugin has not been able to create one from your former app-id / password yet, "
+"and will try again automatically. Until then, Cocolis shipping is not offered to your customers. You can also paste "
+"an API key in the <a href=\"%s\">Cocolis settings</a>: you will find it in your Cocolis account, under "
+"\"Integration > Api keys\"."
+msgstr ""
+"Cocolis nécessite désormais une clé API. Le module n’a pas encore pu en créer une à partir de votre ancien couple "
+"app-id / mot de passe, et réessaiera automatiquement. En attendant, la livraison Cocolis n’est pas proposée à vos "
+"clients. Vous pouvez aussi coller une clé API dans les <a href=\"%s\">réglages Cocolis</a> : vous la trouverez "
+"dans votre compte Cocolis, rubrique « Intégration > Clés API »."
+
+#. translators: %s: URL of the Cocolis settings page.
+#: wc-cocolis-shipping.php
+msgid ""
+"Cocolis now requires an API key, and the plugin could not create one from your former app-id / password. Cocolis "
+"shipping is not offered to your customers until you paste an API key in the <a href=\"%s\">Cocolis settings</a>: "
+"you will find it in your Cocolis account, under \"Integration > Api keys\"."
+msgstr ""
+"Cocolis nécessite désormais une clé API, et le module n’a pas pu en créer une à partir de votre ancien couple "
+"app-id / mot de passe. La livraison Cocolis n’est pas proposée à vos clients tant que vous n’avez pas collé une clé "
+"API dans les <a href=\"%s\">réglages Cocolis</a> : vous la trouverez dans votre compte Cocolis, rubrique "
+"« Intégration > Clés API »."
+
+#: wc-cocolis-shipping.php
+msgid ""
+"Your Cocolis account is not allowed to manage webhooks, so the delivery tracking updates will not reach your orders. "
+"Shipping rates and delivery creation keep working. Please contact Cocolis to fix this, then save the Cocolis "
+"settings again."
+msgstr ""
+"Votre compte Cocolis n’est pas autorisé à gérer les webhooks : les mises à jour de suivi des livraisons "
+"n’arriveront donc pas sur vos commandes. Les tarifs de livraison et la création des livraisons continuent de "
+"fonctionner. Veuillez contacter Cocolis pour corriger cela, puis enregistrez à nouveau les réglages Cocolis."
