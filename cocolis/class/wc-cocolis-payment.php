@@ -6,6 +6,18 @@ if (!defined('ABSPATH')) {
 
 class WC_Cocolis_Payment_Method
 {
+    /**
+     * Meta of the shipping rate, then of the shipping line of the order, holding
+     * the id of the Cocolis quotation (can_match) the customer was shown.
+     */
+    const CAN_MATCH_ID_META = '_cocolis_can_match_id';
+
+    /**
+     * Same, for the price (in cents) Cocolis gave with that quotation. It is sent back
+     * unchanged as the ride price.
+     */
+    const CAN_MATCH_PRICE_META = '_cocolis_can_match_price';
+
     public function __construct()
     {
         // Registered on init so that both the module setting and themes/plugins
@@ -16,6 +28,62 @@ class WC_Cocolis_Payment_Method
         add_action('woocommerce_order_refunded', array($this, 'cocolis_order_refunded'), 10, 2);
 
         add_action('add_meta_boxes', array($this, 'add_meta_boxesws'), 10, 2);
+
+        add_filter('woocommerce_hidden_order_itemmeta', array($this, 'cocolis_hide_order_item_meta'));
+    }
+
+    /**
+     * Keep the quotation id out of the shipping line details shown on the admin order screen.
+     */
+    public function cocolis_hide_order_item_meta($hidden_meta)
+    {
+        $hidden_meta = (array) $hidden_meta;
+        $hidden_meta[] = self::CAN_MATCH_ID_META;
+        $hidden_meta[] = self::CAN_MATCH_PRICE_META;
+
+        return $hidden_meta;
+    }
+
+    /**
+     * Quotation stored on the Cocolis shipping line when the order was placed:
+     * array('id' => string, 'price' => int|null), the price in cents. Null for orders
+     * placed before the API v2, or created or edited in the admin.
+     *
+     * @param WC_Order $order
+     * @return array|null
+     */
+    private function get_order_quotation($order)
+    {
+        foreach ($order->get_shipping_methods() as $shipping_item) {
+            if ('cocolis' !== $shipping_item->get_method_id()) {
+                continue;
+            }
+            $can_match_id = $shipping_item->get_meta(self::CAN_MATCH_ID_META, true);
+            if (is_string($can_match_id) && '' !== trim($can_match_id)) {
+                $price = $shipping_item->get_meta(self::CAN_MATCH_PRICE_META, true);
+
+                return array(
+                    'id' => trim($can_match_id),
+                    'price' => is_numeric($price) && (int) $price > 0 ? (int) $price : null,
+                );
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * The API v2 needs a quotation id to create a ride: ask for a new quotation when the
+     * order has none, or when Cocolis refuses the stored one. Only its id is used: the
+     * ride keeps the shipping amount of the order, which the new quotation may not match.
+     *
+     * @return string
+     */
+    private function request_can_match_id($client, $from_postal_code, $to_postal_code, $volume, $external_price)
+    {
+        $volume = round((float) $volume, 2);
+
+        return (string) $client->can_match($from_postal_code, $to_postal_code, $volume < 0.01 ? 0.01 : $volume, $external_price)->getId();
     }
 
     /**
@@ -80,20 +148,8 @@ class WC_Cocolis_Payment_Method
                 $order_shipping_country = $order_data['shipping']['country'];
                 $order_shipping_phone = $order_data['billing']['phone'];
 
-                $from_composed_address = $store_address . ', '
-                    . $store_postcode . ' ' . $store_city;
-
-                $composed_address = $order_shipping_address_1 . ', ' . $order_shipping_postcode . ' ' . $order_shipping_city;
-
                 $from_date = new DateTime('NOW');
                 $from_date->setTimeZone(new DateTimeZone("Europe/Paris"));
-
-                $to_date = new DateTime('NOW');
-                $to_date  = $to_date->add(new DateInterval('P21D'));
-                $to_date->setTimeZone(new DateTimeZone("Europe/Paris"));
-
-                $from_date = $from_date->format('c');
-                $to_date = $to_date->format('c');
 
                 $products = (object) $order->get_items();
                 $dimensions = 0;
@@ -148,82 +204,152 @@ class WC_Cocolis_Payment_Method
 
 
                     array_push($arrayname, $product->get_name());
-                    array_push($arrayproducts, [
+                    $ride_object = [
                         "title" => $product->get_name(),
-                        "qty" => $product['qty'],
-                        "photo_urls" => array(wp_get_attachment_url($data->get_image_id())),
+                        "qty" => (int) $product['qty'],
                         "height" => (int) $height,
                         "width" => (int) $width,
                         "length" => (int) $length,
-                    ]);
+                    ];
+                    $photo_url = wp_get_attachment_url($data->get_image_id());
+                    if (!empty($photo_url)) {
+                        $ride_object["photo_urls"] = array($photo_url);
+                    }
+                    array_push($arrayproducts, new \Cocolis\ApiV2\Model\RideObjectPublicV2Create($ride_object));
                 }
 
-                $content_value = (float) ($order->get_total() - $order->get_total_tax() - $order->get_shipping_tax()) * 100; // In cents
+                $content_value = (int) round((float) ($order->get_total() - $order->get_total_tax() - $order->get_shipping_tax()) * 100); // In cents
+
+                // The price of the quotation the customer was shown, unchanged. Without one,
+                // the shipping amount of the order (in cents).
+                $quotation = $this->get_order_quotation($order);
+                $has_stored_quotation = null !== $quotation;
+                $price = $has_stored_quotation && null !== $quotation['price']
+                    ? $quotation['price']
+                    : (int) round((float) $order->get_shipping_total() * 100);
+                $can_match_id = $has_stored_quotation
+                    ? $quotation['id']
+                    : $this->request_can_match_id($client, $store_postcode, $order_shipping_postcode, $dimensions, $content_value);
+
+                $from = [
+                    "address" => $store_address,
+                    "postal_code" => $store_postcode,
+                    "city" => $store_city,
+                    "contact_email" => $shipping_class->get_option('email'),
+                    "contact_phone" => $phone,
+                    "contact_name" => $store_name,
+                    "extra_information" => 'Vendeur Marketplace',
+                ];
+                $to = [
+                    "address" => $order_shipping_address_1,
+                    "postal_code" => $order_shipping_postcode,
+                    "city" => $order_shipping_city,
+                    "contact_name" => $order_shipping_first_name . ' ' . $order_shipping_last_name,
+                    "contact_email" => $order_shipping_email,
+                    "contact_phone" => $order_shipping_phone,
+                ];
+                // Missing pieces (unset store options, guest orders...) are left out rather than sent empty.
+                $from = array_filter(array_map('strval', $from), 'strlen');
+                $to = array_filter(array_map('strval', $to), 'strlen');
+                $from["pickup_date"] = $from_date;
+                // The API only accepts ISO 3166-1 alpha-2 country codes.
+                if (preg_match('/^[A-Z]{2}$/', strtoupper((string) $store_country))) {
+                    $from["country"] = strtoupper((string) $store_country);
+                }
+                if (preg_match('/^[A-Z]{2}$/', strtoupper((string) $order_shipping_country))) {
+                    $to["country"] = strtoupper((string) $order_shipping_country);
+                }
+
+                // The API refuses more than 3000 characters.
+                $rider_extra_information = "Livraison de la commande : " . implode(", ", $arrayname);
+                $rider_extra_information = function_exists('mb_substr') ? mb_substr($rider_extra_information, 0, 3000) : substr($rider_extra_information, 0, 3000);
+
                 $params = [
-                    "description" => "Livraison de la commande : " . implode(", ", $arrayname) . " vendue sur le site marketplace.",
-                    "external_id" => $order_id,
-                    "idempotency_key" =>'cocolis_woocommerce_' . $order_id,
-                    "from_address" => $from_composed_address,
-                    "from_postal_code" => $store_postcode,
-                    "to_address" => $composed_address,
-                    "to_postal_code" => $order_shipping_postcode,
-                    "from_is_flexible" => false,
-                    "from_pickup_date" => $from_date,
-                    "from_need_help" => true,
-                    "to_is_flexible" => false,
-                    "to_need_help" => true,
-                    "to_pickup_date" => $to_date,
-                    "is_passenger" => false,
+                    "external_id" => (string) $order_id,
+                    "idempotency_key" => 'cocolis_woocommerce_' . $order_id,
+                    "can_match_id" => $can_match_id,
                     "is_packaged" => true,
-                    "price" => (int) round((float) $order->get_shipping_total() * 100),
-                    "volume" => $dimensions,
+                    "price" => $price,
+                    "volume" => (float) $dimensions,
                     "environment" => "objects",
-                    "content_value" => $content_value, // In cents
-                    "rider_extra_information" => "Livraison de la commande : " . implode(", ", $arrayname),
-                    "ride_objects_attributes" => $arrayproducts,
-                    "ride_delivery_information_attributes" => [
-                        "from_address" => $store_address,
-                        "from_postal_code" => $store_postcode,
-                        "from_city" => $store_city,
-                        "from_country" => $store_country,
-                        "from_contact_email" => $shipping_class->get_option('email'),
-                        "from_contact_phone" => $phone,
-                        "from_contact_name" => $store_name,
-                        "from_extra_information" => 'Vendeur Marketplace',
-                        "to_address" => $order_shipping_address_1,
-                        "to_postal_code" => $order_shipping_postcode,
-                        "to_city" => $order_shipping_city,
-                        "to_country" => $order_shipping_country,
-                        "to_contact_name" => $order_shipping_first_name . ' ' . $order_shipping_last_name,
-                        "to_contact_email" => $order_shipping_email,
-                        "to_contact_phone" => $order_shipping_phone
-                    ],
+                    "external_price" => $content_value, // In cents
+                    "rider_extra_information" => $rider_extra_information,
+                    "from" => new \Cocolis\ApiV2\Model\RidePublicV2CreateFrom($from),
+                    "to" => new \Cocolis\ApiV2\Model\RidePublicV2To($to),
+                    "ride_objects" => $arrayproducts,
                 ];
 
-                $client = $client->getRideClient();
-                $ride = $client->create($params);
-                $order->update_meta_data('_cocolis_ride_id', $ride->id);
+                try {
+                    $ride = $client->create_ride(new \Cocolis\ApiV2\Model\RidePublicV2Create($params));
+                } catch (WC_Cocolis_Api_Exception $th) {
+                    // Should Cocolis refuse the quotation id kept on the order, retry once with a new one.
+                    if (!$has_stored_quotation || !$th->is_unprocessable() || false === stripos($th->get_api_code() . ' ' . $th->getMessage(), 'can_match')) {
+                        throw $th;
+                    }
+                    $params["can_match_id"] = $this->request_can_match_id($client, $store_postcode, $order_shipping_postcode, $dimensions, $content_value);
+                    $ride = $client->create_ride(new \Cocolis\ApiV2\Model\RidePublicV2Create($params));
+                }
+
+                if (!$ride->getId()) {
+                    throw new WC_Cocolis_Api_Exception('Unexpected response from the Cocolis API.', 200, 'unexpected_response');
+                }
+
+                $order->update_meta_data('_cocolis_ride_id', $ride->getId());
                 $order->save();
 
                 // Adding buyer and seller url notes
 
-                $note = __("Link to buyer tracking: ", 'cocolis') . $ride->getBuyerURL();
+                $tracking_urls = $this->get_tracking_urls($ride, $client->is_live());
 
-                // Add the note
-                $order->add_order_note($note, false);
+                if (!empty($tracking_urls['recipient'])) {
+                    $note = __("Link to buyer tracking: ", 'cocolis') . $tracking_urls['recipient'];
 
-                $note = __("Link to vendor tracking: ", 'cocolis') . $ride->getSellerURL();
+                    // Add the note
+                    $order->add_order_note($note, false);
+                }
 
-                // Add the note
-                $order->add_order_note($note, false);
+                if (!empty($tracking_urls['sender'])) {
+                    $note = __("Link to vendor tracking: ", 'cocolis') . $tracking_urls['sender'];
+
+                    // Add the note
+                    $order->add_order_note($note, false);
+                }
             }
         } catch (\Throwable $th) {
-            error_log('Cocolis ERROR : ' . $th);
+            cocolis_log_error($th);
             $order = wc_get_order($order_id);
             $note = __("Your request to Cocolis generated the following error: ", 'cocolis') . $th->getMessage();
             $order->add_order_note($note, false);
             return false;
         }
+    }
+
+    /**
+     * Tracking pages of a ride, as array('sender' => url, 'recipient' => url).
+     *
+     * The API returns the URLs themselves once sender_tracking_url and
+     * recipient_tracking_url are deployed; until then they are built from the
+     * tracking tokens. An entry is empty when neither is available.
+     *
+     * @param \Cocolis\ApiV2\Model\RidePublicV2OwnedDetailed $ride
+     * @param bool $live
+     * @return string[]
+     */
+    private function get_tracking_urls($ride, $live)
+    {
+        $base_url = WC_Cocolis_Api_Client::get_frontend_url($live) . '/tracking/';
+
+        $sender = (string) $ride->getSenderTrackingUrl();
+        if ('' === $sender && $ride->getSenderTracking()) {
+            $sender = $base_url . 'sender/' . rawurlencode((string) $ride->getSenderTracking());
+        }
+
+        $recipient = (string) $ride->getRecipientTrackingUrl();
+        if ('' === $recipient && $ride->getRecipientTracking()) {
+            $recipient = $base_url . 'recipient/' . rawurlencode((string) $ride->getRecipientTracking());
+        }
+
+        return array('sender' => $sender, 'recipient' => $recipient);
     }
 
     /**
@@ -239,8 +365,7 @@ class WC_Cocolis_Payment_Method
                     cocolis_shipping_method_init();
                     $shipping_class = new WC_Cocolis_Shipping_Method();
                     $client = $shipping_class->cocolis_authenticated_client();
-                    $client = $client->getRideClient();
-                    $client->remove($order->get_meta('_cocolis_ride_id'));
+                    $client->delete_ride($order->get_meta('_cocolis_ride_id'));
                     $note = __("The delivery ad has been removed following the refund.", 'cocolis');
                     $order->add_order_note($note, false);
                 } else {
@@ -250,7 +375,7 @@ class WC_Cocolis_Payment_Method
                 }
             }
         } catch (\Throwable $th) {
-            error_log('Cocolis ERROR : ' . $th);
+            cocolis_log_error($th);
             $order = wc_get_order($order_get_id);
             $note = __("Your request to Cocolis generated the following error: ", 'cocolis') . $th->getMessage();
             $order->add_order_note($note, false);

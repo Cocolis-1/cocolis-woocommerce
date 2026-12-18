@@ -1,7 +1,7 @@
 === Cocolis Officiel : Méthodes de livraison pour WooCommerce ===
 Contributors: cocolis
 Tags: woocommerce, delivery, cocolis, livraison
-Stable tag: 1.3.0
+Stable tag: 1.4.0
 Requires at least: 5.0
 Tested up to: 7.1
 Requires PHP: 7.4
@@ -48,6 +48,14 @@ Rendez-vous [ici](https://doc.cocolis.fr "Documentation de Cocolis") pour obteni
 3. Réglage du module
 
 == Changelog ==
+= 1.4.0 =
+* Switch to the Cocolis API v2. The Cocolis PHP SDK is no longer bundled: requests are sent with the WordPress HTTP API, with timeouts so that a slow API cannot hang the cart or the checkout
+* The API key is now the only credential: the App id and Password settings are removed. Shops that were configured with an app-id / password get an API key created automatically, once; if that fails, an admin notice asks for an API key (Cocolis account, "Integration > Api keys")
+* The quotation shown in the cart is linked to the delivery created for the order (can_match_id), and its price is sent unchanged as the delivery price. Orders without a quotation (placed before 1.4.0 or created in the admin) keep the shipping amount of the order
+* Keep the shipping rates and the delivery creation working when the Cocolis account is not allowed to manage webhooks, and warn the merchant with an admin notice
+* Re-activate the webhooks that Cocolis deactivated when the settings are saved
+* New cocolis_api_timeout filter for developers
+
 = 1.3.0 =
 * New setting "Order status for publication": choose which order status publishes the delivery ad on Cocolis (default: processing), with a cocolis_publish_order_status filter for developers
 * When saving the settings, run a test quotation (can_match) to detect accounts without an active Cocolis subscription and display a clear error message

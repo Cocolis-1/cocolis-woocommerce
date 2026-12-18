@@ -6,7 +6,7 @@
  * Description: A plugin to add Cocolis.fr as a carrier on Woocommerce
  * Author:  Cocolis.fr
  * Author URI: https://www.cocolis.fr
- * Version: 1.3.0
+ * Version: 1.4.0
  * Developer: Alexandre BETTAN, Sebastien FIELOUX
  * Developer URI: https://github.com/btnalexandre, https://github.com/sebfie
  * Text Domain: cocolis
@@ -24,13 +24,38 @@ if (!defined('ABSPATH')) {
     exit; // Exit if accessed directly
 }
 
-define('WC_COCOLIS_VERSION', '1.3.0');
+define('WC_COCOLIS_VERSION', '1.4.0');
 
-require_once dirname(__FILE__) . '/vendor/autoload.php';
+/**
+ * Autoload the models of the generated Cocolis API v2 client (lib/cocolis-api-v2).
+ */
+spl_autoload_register(function ($class) {
+    $prefix = 'Cocolis\\ApiV2\\';
+    if (strncmp($class, $prefix, strlen($prefix)) !== 0) {
+        return;
+    }
+
+    $file = dirname(__FILE__) . '/lib/cocolis-api-v2/' . str_replace('\\', '/', substr($class, strlen($prefix))) . '.php';
+    if (is_file($file)) {
+        require_once $file;
+    }
+});
+
+include_once "class/wc-cocolis-api-client.php";
+include_once "class/wc-cocolis-api-key-migration.php";
 include_once "class/wc-cocolis-payment.php";
 include_once "class/wc-cocolis-webhooks.php";
 
-use Cocolis\Api\Client;
+/**
+ * Log an error without its stack trace, which may contain call arguments such
+ * as the API key or the former app-id / password.
+ *
+ * @param Throwable $error
+ */
+function cocolis_log_error($error)
+{
+    error_log(sprintf('Cocolis ERROR : %s: %s in %s:%d', get_class($error), $error->getMessage(), $error->getFile(), $error->getLine()));
+}
 
 /**
  * Expose the module version on window, to ease debugging partner shops
@@ -96,8 +121,8 @@ if (in_array('woocommerce/woocommerce.php', $cocolis_active_plugins, true)) {
                     // Define user set variables.
                     $this->production_mode = apply_filters('cocolis_store_production_mode', $this->get_option('production_mode'));
                     $this->api_key = apply_filters('cocolis_store_api_key', $this->get_option('api_key'));
-                    $this->app_id = apply_filters('cocolis_store_app_id', $this->get_option('app_id'));
-                    $this->password = apply_filters('cocolis_store_password', $this->get_option('password'));
+                    // Legacy credentials, only used to create the API key of shops that never had one.
+                    list($this->app_id, $this->password) = WC_Cocolis_Api_Key_Migration::legacy_credentials();
                     $this->width = apply_filters('cocolis_store_width', $this->get_option('width'));
                     $this->length = apply_filters('cocolis_store_length', $this->get_option('length'));
                     $this->height = apply_filters('cocolis_store_height', $this->get_option('height'));
@@ -151,16 +176,15 @@ if (in_array('woocommerce/woocommerce.php', $cocolis_active_plugins, true)) {
                     $store_raw_country = apply_filters('cocolis_store_country', get_option('woocommerce_default_country'), $product_id);
 
                     $api_key = $this->get_option('api_key');
-                    $app_id = $this->get_option('app_id');
-                    $password = $this->get_option('password');
                     $width = $this->get_option('width');
                     $height = $this->get_option('height');
                     $length = $this->get_option('length');
                     $email = $this->get_option('email');
                     $phone = $this->get_option('phone');
 
-                    // Credentials are valid with either an API key or an app-id / password pair.
-                    $missing_credentials = empty($api_key) && (empty($app_id) || empty($password));
+                    // Shops still holding legacy app-id / password credentials get their API key
+                    // created automatically, and a dedicated notice when that fails.
+                    $missing_credentials = empty($api_key) && !WC_Cocolis_Api_Key_Migration::has_legacy_credentials();
 
                     if ($missing_credentials || empty($width) || empty($height) || empty($length) || empty($email) || empty($phone)) {
                         echo '<div class="notice notice-error is-dismissible">
@@ -202,25 +226,9 @@ if (in_array('woocommerce/woocommerce.php', $cocolis_active_plugins, true)) {
                         'api_key' => array(
                             'title'             => __('API Key', 'cocolis'),
                             'type'              => 'password',
-                            'description'       => __('Enter the API key provided to you by Cocolis. When filled in, it takes precedence over the app-id / password authentication.', 'cocolis'),
+                            'description'       => __('Enter your Cocolis API key. You will find it in your Cocolis account, under "Integration > Api keys".', 'cocolis'),
                             'desc_tip'          => true,
                             'default'           => '',
-                            'css'      => 'width:196px;',
-                        ),
-                        'app_id' => array(
-                            'title'             => __('App id', 'cocolis'),
-                            'type'              => 'text',
-                            'description'       => __('Enter the app-id provided to you by Cocolis', 'cocolis'),
-                            'desc_tip'          => true,
-                            'default'           => 'app_id',
-                            'css'      => 'width:196px;',
-                        ),
-                        'password' => array(
-                            'title'             => __('Password', 'cocolis'),
-                            'type'              => 'password',
-                            'description'       => __('Enter the password provided to you by Cocolis', 'cocolis'),
-                            'desc_tip'          => true,
-                            'default'           => 'password',
                             'css'      => 'width:196px;',
                         ),
                         'width' => array(
@@ -284,17 +292,55 @@ if (in_array('woocommerce/woocommerce.php', $cocolis_active_plugins, true)) {
                     // get the posted value
                     $this->production_mode = isset($form_field['production_mode']) && $form_field['production_mode'] == "sandbox" ? false : true;
                     $this->api_key = isset($form_field['api_key']) ? $form_field['api_key'] : '';
-                    $this->app_id = isset($form_field['app_id']) ? $form_field['app_id'] : '';
-                    $this->password = isset($form_field['password']) ? $form_field['password'] : '';
+                    list($app_id, $password) = WC_Cocolis_Api_Key_Migration::legacy_credentials($this->settings);
+
                     try {
-                        $client = $this->cocolis_authenticated_client();
+                        // Not stored by the key creation itself: WooCommerce saves the returned fields,
+                        // and nothing must be saved when one of the checks below fails.
+                        $api_key = $this->cocolis_api_key(true, false);
+                        $client = new WC_Cocolis_Api_Client($api_key, $this->production_mode);
                         $this->cocolis_verify_account_can_match($client);
-                        $this->cocolis_register_webhooks();
-                    } catch (\Cocolis\Api\Errors\UnauthorizedException $th) {
-                        wp_die(__("The credentials provided are not recognized by the Cocolis API.", 'cocolis'), __("Authentication error on the API server", 'cocolis'), ['response' => 401, 'back_link' => true]);
+                        $this->cocolis_register_webhooks($client);
+                    } catch (WC_Cocolis_Api_Exception $th) {
+                        $this->cocolis_die_on_api_error($th);
                         exit;
                     }
+
+                    // The key is accepted by the API: the legacy credentials are not needed anymore.
+                    $form_field['api_key'] = $api_key;
+                    $form_field = WC_Cocolis_Api_Key_Migration::without_legacy_credentials($form_field);
+                    WC_Cocolis_Api_Key_Migration::forget_pending_key($app_id, $password, $this->production_mode);
+                    delete_option(WC_Cocolis_Api_Key_Migration::STATE_OPTION);
+
                     return $form_field;
+                }
+
+                /**
+                 * Stop the settings from being saved, explaining what the API refused.
+                 *
+                 * @param WC_Cocolis_Api_Exception $th
+                 */
+                private function cocolis_die_on_api_error($th)
+                {
+                    if ($th->is_unauthorized()) {
+                        // No key at all, or none could be created from the legacy credentials:
+                        // the message already says what to do.
+                        $message = 'unauthorized' === $th->get_api_code() || '' === $th->get_api_code()
+                            ? __("The credentials provided are not recognized by the Cocolis API.", 'cocolis')
+                            : $th->getMessage();
+
+                        wp_die(esc_html($message), __("Authentication error on the API server", 'cocolis'), ['response' => 401, 'back_link' => true]);
+                    }
+
+                    wp_die(
+                        esc_html(sprintf(
+                            /* translators: %s: error message returned by the Cocolis API. */
+                            __("The Cocolis API could not process the request, so your settings were not saved. Please try again later. Details: %s", 'cocolis'),
+                            $th->getMessage()
+                        )),
+                        __("Error while contacting the Cocolis API", 'cocolis'),
+                        ['response' => 503, 'back_link' => true]
+                    );
                 }
 
                 /**
@@ -302,7 +348,7 @@ if (in_array('woocommerce/woocommerce.php', $cocolis_active_plugins, true)) {
                  * missing Cocolis subscription, surface when the settings are saved
                  * instead of silently hiding the shipping rate at checkout.
                  *
-                 * @param \Cocolis\Api\Client $client An authenticated client.
+                 * @param WC_Cocolis_Api_Client $client An authenticated client.
                  */
                 public function cocolis_verify_account_can_match($client)
                 {
@@ -313,13 +359,13 @@ if (in_array('woocommerce/woocommerce.php', $cocolis_active_plugins, true)) {
                         }
                         // 0.1 m3 and a 100 € declared value: the goal is only to surface
                         // account-level errors, not to get a realistic quotation.
-                        $client->getRideClient()->canMatch($postcode, $postcode, 0.1, 10000);
-                    } catch (\Cocolis\Api\Errors\UnprocessableEntityException $th) {
-                        $body = json_decode($th->getMessage(), true);
-                        $code = isset($body['code']) ? (string) $body['code'] : '';
-                        $message = isset($body['error']) ? (string) $body['error'] : $th->getMessage();
+                        $client->can_match($postcode, $postcode, 0.1, 10000);
+                    } catch (WC_Cocolis_Api_Exception $th) {
+                        if (!$th->is_unprocessable()) {
+                            throw $th;
+                        }
 
-                        if ('missing_subscription' === $code) {
+                        if ('missing_subscription' === $th->get_api_code()) {
                             wp_die(
                                 __("Your credentials are valid, but your Cocolis account has no active subscription, so no shipping rate would be displayed. Please subscribe from your Cocolis account, then save these settings again.", 'cocolis'),
                                 __("A Cocolis subscription is required", 'cocolis'),
@@ -328,11 +374,11 @@ if (in_array('woocommerce/woocommerce.php', $cocolis_active_plugins, true)) {
                         }
 
                         wp_die(
-                            sprintf(
+                            esc_html(sprintf(
                                 /* translators: %s: error message returned by the Cocolis API. */
                                 __("Your credentials are valid, but the Cocolis API refused a test quotation: %s", 'cocolis'),
-                                $message
-                            ),
+                                $th->getMessage()
+                            )),
                             __("Error on a Cocolis test quotation", 'cocolis'),
                             ['response' => 422, 'back_link' => true]
                         );
@@ -341,41 +387,75 @@ if (in_array('woocommerce/woocommerce.php', $cocolis_active_plugins, true)) {
 
 
                 /**
-                 * Authentificate request to API.
-                 * The API key, when configured, takes precedence over the app-id / password pair.
+                 * Client for the Cocolis API v2, which only accepts an API key.
+                 *
+                 * @return WC_Cocolis_Api_Client
+                 * @throws WC_Cocolis_Api_Exception When no API key is available.
                  */
                 public function cocolis_authenticated_client()
                 {
                     $prod = $this->get_option('production_mode') == "sandbox" ? false : true;
-                    $api_key = trim((string) $this->get_option('api_key'));
 
-                    if (!empty($api_key)) {
-                        return Client::create(array(
-                            'api_key' => $api_key,
-                            'live' => $prod,
-                        ));
+                    return new WC_Cocolis_Api_Client($this->cocolis_api_key(), $prod);
+                }
+
+                /**
+                 * API key of the shop. Shops that were configured with an app-id and a
+                 * password only get their key created here, once.
+                 *
+                 * @param bool $force_creation Try to create the key even when a recent attempt failed.
+                 * @param bool $store          Store the created key in the module settings.
+                 * @return string
+                 * @throws WC_Cocolis_Api_Exception When no API key is available.
+                 */
+                public function cocolis_api_key($force_creation = false, $store = true)
+                {
+                    $api_key = trim((string) $this->get_option('api_key'));
+                    if ('' !== $api_key) {
+                        return $api_key;
                     }
 
-                    // Clear any API key left in the static client state so the
-                    // app-id / password authentication is actually used.
-                    Client::setApiKey(null);
+                    if (!WC_Cocolis_Api_Key_Migration::has_legacy_credentials($this->settings)) {
+                        throw new WC_Cocolis_Api_Exception(__('No Cocolis API key is configured.', 'cocolis'), 401, 'missing_api_key');
+                    }
 
-                    $client = Client::create(array(
-                        'app_id' => $this->get_option('app_id'),
-                        'password' => $this->get_option('password'),
-                        'live' => $prod,
-                    ));
-                    $client->signIn();
-                    return $client;
+                    list($app_id, $password) = WC_Cocolis_Api_Key_Migration::legacy_credentials($this->settings);
+                    // The key is created on, and only works with, the environment currently selected.
+                    $prod = $this->get_option('production_mode') == "sandbox" ? false : true;
+
+                    $api_key = WC_Cocolis_Api_Key_Migration::create_api_key($app_id, $password, $prod, $force_creation);
+
+                    if ($store) {
+                        WC_Cocolis_Api_Key_Migration::store_api_key($api_key, $app_id, $password, $prod);
+                        $this->settings = WC_Cocolis_Api_Key_Migration::without_legacy_credentials($this->settings);
+                        $this->settings['api_key'] = $api_key;
+                    }
+
+                    return $api_key;
                 }
 
                 /**
                  * Register Webhooks for status update
+                 *
+                 * @param WC_Cocolis_Api_Client|null $client Defaults to a client built from the stored settings.
                  */
-                public function cocolis_register_webhooks()
+                public function cocolis_register_webhooks($client = null)
                 {
-                    $client = $this->cocolis_authenticated_client();
-                    $webhooks = $client->getWebhookClient()->getAll();
+                    if (!$client) {
+                        $client = $this->cocolis_authenticated_client();
+                    }
+
+                    try {
+                        $webhooks = $client->get_webhooks();
+                    } catch (WC_Cocolis_Api_Exception $th) {
+                        if (!$th->is_forbidden()) {
+                            throw $th;
+                        }
+                        // The key is valid, but its account may not manage webhooks: quotations
+                        // and deliveries still work, only the order tracking updates are lost.
+                        WC_Cocolis_Webhooks_Method::set_webhooks_forbidden(true);
+                        return;
+                    }
 
                     $required_events = [
                         'ride_published',
@@ -388,11 +468,11 @@ if (in_array('woocommerce/woocommerce.php', $cocolis_active_plugins, true)) {
                         'ride_availabilities_pending'
                     ];
 
+                    // Webhooks registered through the API v1 are the same records: they are
+                    // listed here and updated in place.
                     $existing_webhooks = [];
-                    if (!empty($webhooks)) {
-                        foreach ($webhooks as $webhook) {
-                            $existing_webhooks[$webhook->event] = $webhook;
-                        }
+                    foreach ($webhooks as $webhook) {
+                        $existing_webhooks[(string) $webhook->getEvent()] = $webhook;
                     }
 
                     foreach ($required_events as $event) {
@@ -401,29 +481,19 @@ if (in_array('woocommerce/woocommerce.php', $cocolis_active_plugins, true)) {
 
                         if (isset($existing_webhooks[$event])) {
                             $existing_webhook = $existing_webhooks[$event];
-                            if ($existing_webhook->url !== $webhook_url) {
-                                $client->getWebhookClient()->update(
-                                    [
-                                        'event' => $event,
-                                        'url' => $webhook_url,
-                                        'active' => true
-                                    ],
-                                    $existing_webhook->id
-                                );
+                            // Cocolis deactivates a webhook whose URL kept failing.
+                            if ($existing_webhook->getUrl() !== $webhook_url || !$existing_webhook->getActive()) {
+                                $client->update_webhook($existing_webhook->getId(), $event, $webhook_url, true);
                             }
                         } else {
-                            $client->getWebhookClient()->create([
-                                'event' => $event,
-                                'url' => $webhook_url,
-                                'active' => true
-                            ]);
+                            $client->create_webhook($event, $webhook_url, true);
                         }
                     }
 
+                    WC_Cocolis_Webhooks_Method::set_webhooks_forbidden(false);
+
                     // Store the signing secret used to verify incoming webhook signatures.
-                    if (class_exists('WC_Cocolis_Webhooks_Method')) {
-                        WC_Cocolis_Webhooks_Method::refresh_signing_secret();
-                    }
+                    WC_Cocolis_Webhooks_Method::refresh_signing_secret($client);
                 }
 
                 /**
@@ -441,7 +511,8 @@ if (in_array('woocommerce/woocommerce.php', $cocolis_active_plugins, true)) {
                         $postcode = $destination->postcode;
                         $total = 0;
                         $dimensions = 0;
-                        if (!empty($postcode)) {
+                        // Nothing to quote without a postcode or without products.
+                        if (!empty($postcode) && !empty($package->contents)) {
                             $client = $this->cocolis_authenticated_client();
                             $products = $package->contents;
                             foreach ($products as $product) {
@@ -470,17 +541,24 @@ if (in_array('woocommerce/woocommerce.php', $cocolis_active_plugins, true)) {
 
                             $dimensions = round($dimensions, 2);
 
-                            $match = $client->getRideClient()->canMatch(apply_filters('cocolis_store_postcode', get_option('woocommerce_store_postcode'), $product->data->get_id()), $postcode, $dimensions, (int) round($total * 100));
+                            $match = $client->can_match(apply_filters('cocolis_store_postcode', get_option('woocommerce_store_postcode'), $product->data->get_id()), $postcode, $dimensions, (int) round($total * 100));
 
                             // Register the rate
-                            if ($match->result) {
-                                $shipping_cost = ($match->estimated_prices->regular) / 100;
+                            if ($match->getResult() && $match->getEstimatedPrice()) {
+                                $shipping_cost = ((float) $match->getEstimatedPrice()->getStandard()) / 100;
 
                                 if ($shipping_cost > 0) {
                                     $rate = array(
                                         'id'   => 'cocolis',
                                         'label' => '<svg viewBox="0 0 136.1 40" width="84" height="26"><path d="M107.9 10.1c2 0 3.6-1.6 3.6-3.6s-1.6-3.6-3.6-3.6-3.6 1.6-3.6 3.6 1.6 3.6 3.6 3.6m12.4 9c.7 0 1.4 0 2 .1l-2.5-5.3c-.4-.1-.8-.1-1.3-.1-4.3 0-6.5 2.6-6.5 6.5 0 2.2 2 7.2 2 9 0 1.2-.8 1.9-2.3 1.9-.6 0-1.7 0-2.7-.2l2.5 5.3c.6.1 1.2.2 1.9.2 4.4 0 6.7-2.7 6.7-6.4 0-2.7-2-7.2-2-9-.1-1 .5-2 2.2-2m-11.5-4.9h-6.1l-3.1 11.5-7.4 4.3 7.2-26.8h-6.1L86.1 30c-.3 1.1-.3 1.7-.3 2.3 0 2.3 1.9 4.2 4.3 4.2 1.2 0 2.2-.5 3.2-1.1l4.9-2.8c.1 2.2 1.9 3.9 4.3 3.9 1.2 0 2.2-.5 3.2-1.1l1.4-.8 1.9-7.1-4.3 2.5 4.1-15.8zM74 30.9c-3.2 0-5.7-2.4-5.7-5.8 0-3.5 2.6-5.8 5.7-5.8 3.2 0 5.8 2.4 5.8 5.8s-2.6 5.8-5.8 5.8m0-17.2c-6.5 0-11.8 5.1-11.8 11.4 0 1.2.2 2.3.5 3.4C61 30 59.1 31 56.5 31c-3.8 0-6-2.7-6-5.9s2.3-5.8 6.4-5.8c.8 0 1.7 0 2.7.2l-2.7-5.7c-.4-.1-.9-.1-1.3-.1-5.9 0-11.1 5.3-11.1 11.5 0 6.4 4.8 11.2 11.8 11.2 3.6 0 6.5-1.5 9-3.9 2.2 2.4 5.3 3.9 8.8 3.9 6.5 0 11.8-5.1 11.8-11.4-.1-6.2-5.4-11.3-11.9-11.3" fill="#484867"></path><path d="M31.4 30.9c-3.2 0-5.7-2.4-5.7-5.8 0-3.5 2.6-5.8 5.7-5.8 3.2 0 5.8 2.4 5.8 5.8s-2.6 5.8-5.8 5.8m0-17.2c-6.5 0-11.8 5.1-11.8 11.4 0 1.2.2 2.3.5 3.4-1.7 1.5-3.6 2.5-6.2 2.5-3.8 0-6-2.7-6-5.9s2.3-5.8 6.4-5.8c.8 0 1.7 0 2.7.2l-2.7-5.7c-.4-.1-.9-.1-1.3-.1-5.9 0-11.2 5.3-11.2 11.5 0 6.4 4.8 11.2 11.8 11.2 3.6 0 6.5-1.5 9-3.9 2.2 2.4 5.3 3.9 8.8 3.9 6.5 0 11.8-5.1 11.8-11.4.1-6.2-5.3-11.3-11.8-11.3" fill="#0069D8"></path></svg> ' . $this->title,
                                         'cost' => $shipping_cost,
+                                        // Copied by WooCommerce on the shipping line of the order, and
+                                        // sent back to Cocolis when the ride is created. It stays
+                                        // consistent with the price when WooCommerce caches the rate.
+                                        'meta_data' => array(
+                                            WC_Cocolis_Payment_Method::CAN_MATCH_ID_META => (string) $match->getId(),
+                                            WC_Cocolis_Payment_Method::CAN_MATCH_PRICE_META => (int) $match->getEstimatedPrice()->getStandard(),
+                                        ),
                                     );
 
                                     $this->add_rate($rate);
@@ -488,7 +566,7 @@ if (in_array('woocommerce/woocommerce.php', $cocolis_active_plugins, true)) {
                             }
                         }
                     } catch (\Throwable $th) {
-                        error_log('Cocolis ERROR : ' . $th);
+                        cocolis_log_error($th);
                         return false;
                     }
                 }
@@ -505,10 +583,24 @@ if (in_array('woocommerce/woocommerce.php', $cocolis_active_plugins, true)) {
             return;
         }
 
-        // Invalidate the cached shipping rates so the removed "with insurance"
-        // rate (cocolis_assurance) disappears immediately from carts.
+        // Invalidate the cached shipping rates, so that carts get rates computed
+        // by this version (they carry the quotation id needed to create the ride).
         if (class_exists('WC_Cache_Helper')) {
             WC_Cache_Helper::get_transient_version('shipping', true);
+        }
+
+        // The settings form only has the API key since 1.4.0. Legacy app-id / password
+        // values are only kept while they are needed to create the key (done below, through
+        // the first API call), and the placeholders the form used to save are dropped.
+        $settings = get_option(WC_Cocolis_Api_Key_Migration::SETTINGS_OPTION);
+        if (is_array($settings) && (isset($settings['app_id']) || isset($settings['password']))) {
+            $has_api_key = isset($settings['api_key']) && '' !== trim((string) $settings['api_key']);
+            if ($has_api_key || !WC_Cocolis_Api_Key_Migration::has_legacy_credentials($settings)) {
+                update_option(
+                    WC_Cocolis_Api_Key_Migration::SETTINGS_OPTION,
+                    WC_Cocolis_Api_Key_Migration::without_legacy_credentials($settings)
+                );
+            }
         }
 
         // Fetch the webhook signing secret so existing installs can verify
@@ -521,6 +613,44 @@ if (in_array('woocommerce/woocommerce.php', $cocolis_active_plugins, true)) {
     }
 
     add_action('admin_init', 'cocolis_maybe_upgrade');
+
+    /**
+     * Warn the merchant about what the plugin could not sort out by itself.
+     */
+    function cocolis_admin_notices()
+    {
+        if (!current_user_can('manage_woocommerce')) {
+            return;
+        }
+
+        $settings_url = admin_url('admin.php?page=wc-settings&tab=shipping&section=cocolis');
+        $messages = array();
+
+        $error = WC_Cocolis_Api_Key_Migration::pending_error();
+        if (WC_Cocolis_Api_Key_Migration::ERROR_UNAVAILABLE === $error) {
+            $messages[] = sprintf(
+                /* translators: %s: URL of the Cocolis settings page. */
+                __('Cocolis now requires an API key. The plugin has not been able to create one from your former app-id / password yet, and will try again automatically. Until then, Cocolis shipping is not offered to your customers. You can also paste an API key in the <a href="%s">Cocolis settings</a>: you will find it in your Cocolis account, under "Integration > Api keys".', 'cocolis'),
+                esc_url($settings_url)
+            );
+        } elseif ('' !== $error) {
+            $messages[] = sprintf(
+                /* translators: %s: URL of the Cocolis settings page. */
+                __('Cocolis now requires an API key, and the plugin could not create one from your former app-id / password. Cocolis shipping is not offered to your customers until you paste an API key in the <a href="%s">Cocolis settings</a>: you will find it in your Cocolis account, under "Integration > Api keys".', 'cocolis'),
+                esc_url($settings_url)
+            );
+        }
+
+        if (WC_Cocolis_Webhooks_Method::are_webhooks_forbidden()) {
+            $messages[] = __('Your Cocolis account is not allowed to manage webhooks, so the delivery tracking updates will not reach your orders. Shipping rates and delivery creation keep working. Please contact Cocolis to fix this, then save the Cocolis settings again.', 'cocolis');
+        }
+
+        foreach ($messages as $message) {
+            echo '<div class="notice notice-error"><p><b>Cocolis</b> — ' . wp_kses($message, array('a' => array('href' => array()))) . '</p></div>';
+        }
+    }
+
+    add_action('admin_notices', 'cocolis_admin_notices');
 
     /**
      * On activation, redirect to configuration of the plugin

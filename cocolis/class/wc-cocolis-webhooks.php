@@ -25,6 +25,11 @@ class WC_Cocolis_Webhooks_Method
      */
     const SIGNING_SECRET_REFRESH_LOCK = 'cocolis_webhook_secret_refresh_lock';
 
+    /**
+     * Option set (to a timestamp) when the Cocolis account is not allowed to manage webhooks.
+     */
+    const WEBHOOKS_FORBIDDEN_OPTION = 'cocolis_webhooks_forbidden';
+
     public function __construct()
     {
         add_action('rest_api_init', array($this, 'cocolis_register_hooks'), 999, 2);
@@ -127,6 +132,12 @@ class WC_Cocolis_Webhooks_Method
         if (get_transient(self::SIGNING_SECRET_REFRESH_LOCK)) {
             return $secret;
         }
+
+        // The account was refused the secret: only ask again once a day, or when the settings are saved.
+        $forbidden_at = (int) get_option(self::WEBHOOKS_FORBIDDEN_OPTION, 0);
+        if ($forbidden_at && $forbidden_at > time() - DAY_IN_SECONDS) {
+            return $secret;
+        }
         set_transient(self::SIGNING_SECRET_REFRESH_LOCK, 1, self::SIGNATURE_TOLERANCE_IN_SECONDS);
 
         return self::refresh_signing_secret();
@@ -135,32 +146,60 @@ class WC_Cocolis_Webhooks_Method
     /**
      * Fetch the webhook signing secret from the Cocolis API and store it.
      *
+     * @param WC_Cocolis_Api_Client|null $client Defaults to a client built from the stored settings.
      * @return string Empty string on failure.
      */
-    public static function refresh_signing_secret()
+    public static function refresh_signing_secret($client = null)
     {
         try {
-            if (!function_exists('cocolis_shipping_method_init')) {
-                return '';
-            }
-            cocolis_shipping_method_init();
-            if (!class_exists('WC_Cocolis_Shipping_Method')) {
-                return '';
+            if (!$client) {
+                if (!function_exists('cocolis_shipping_method_init')) {
+                    return '';
+                }
+                cocolis_shipping_method_init();
+                if (!class_exists('WC_Cocolis_Shipping_Method')) {
+                    return '';
+                }
+
+                $shipping_class = new WC_Cocolis_Shipping_Method();
+                $client = $shipping_class->cocolis_authenticated_client();
             }
 
-            $shipping_class = new WC_Cocolis_Shipping_Method();
-            $client = $shipping_class->cocolis_authenticated_client();
-            $secret = (string) $client->getWebhookClient()->getSigningSecret();
+            $secret = (string) $client->get_webhook_signing_secret();
 
             if (!empty($secret)) {
                 update_option(self::SIGNING_SECRET_OPTION, $secret, false);
             }
+            self::set_webhooks_forbidden(false);
 
             return $secret;
         } catch (\Throwable $th) {
+            if ($th instanceof WC_Cocolis_Api_Exception && $th->is_forbidden()) {
+                self::set_webhooks_forbidden(true);
+            }
             error_log('Cocolis ERROR : unable to fetch the webhook signing secret: ' . $th->getMessage());
             return '';
         }
+    }
+
+    /**
+     * Remember whether the Cocolis account may manage webhooks (HTTP 403 on the
+     * webhook resources, with an otherwise valid API key).
+     *
+     * @param bool $forbidden
+     */
+    public static function set_webhooks_forbidden($forbidden)
+    {
+        if ($forbidden) {
+            update_option(self::WEBHOOKS_FORBIDDEN_OPTION, time(), false);
+        } elseif (false !== get_option(self::WEBHOOKS_FORBIDDEN_OPTION, false)) {
+            delete_option(self::WEBHOOKS_FORBIDDEN_OPTION);
+        }
+    }
+
+    public static function are_webhooks_forbidden()
+    {
+        return (bool) get_option(self::WEBHOOKS_FORBIDDEN_OPTION, false);
     }
 
     /**
@@ -245,21 +284,19 @@ class WC_Cocolis_Webhooks_Method
             cocolis_shipping_method_init();
             $shipping_class = new WC_Cocolis_Shipping_Method();
             $client = $shipping_class->cocolis_authenticated_client();
-            $client = $client->getRideClient();
-            $ride = $client->get($data['ride_id']);
-            $id = $ride->id;
-            $prod = $shipping_class->get_option('production_mode') == "sandbox" ? false : true;
+            $ride = $client->get_ride($data['ride_id']);
+            $id = $ride->getId() ? $ride->getId() : absint($data['ride_id']);
+            $prod = $client->is_live();
 
             $note = __("The delivery offer has just been published on cocolis.fr", 'cocolis');
             $order->add_order_note($note, false);
 
-            $base_url = $prod ? 'https://www.cocolis.fr' : 'https://sandbox.cocolis.fr';
-            $link = sprintf('%s/ride/public/%s', $base_url, $id);
+            $link = sprintf('%s/ride/public/%s', WC_Cocolis_Api_Client::get_frontend_url($prod), $id);
 
             $note = __("Link to ad: ", 'cocolis') . $link;
             $order->add_order_note($note, false);
         } catch (\Throwable $th) {
-            error_log('Cocolis ERROR : ' . $th);
+            cocolis_log_error($th);
             return new WP_Error(
                 'cocolis_ride_fetch_failed',
                 __('Unable to fetch the ride from the Cocolis API', 'cocolis'),

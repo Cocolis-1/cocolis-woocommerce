@@ -3,9 +3,9 @@
   "description": "Cocolis Woocommerce Plugin to add Cocolis.fr as a delivery method",
   "type": "wordpress-plugin",
   "require": {
-    "cocolis/php": "^2.2.0"
+    "php": ">=7.4"
   },
-  "version": "1.3.0",
+  "version": "1.4.0",
   "license": "MIT",
   "authors": [
     {
@@ -20,9 +20,6 @@
   },
   "scripts": {
     "wp-package": "rm -rf cocolis.zip && zip -r cocolis.zip cocolis -x '*.git*'"
-  },
-  "config": {
-    "vendor-dir": "cocolis/vendor"
   },
   "minimum-stability": "dev"
 }
